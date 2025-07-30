@@ -21,3 +21,8 @@ auth.onAuthStateChanged((user) => {
 	useAuthStore.getState().setUser(user)
 	useAuthStore.getState().setLoading(false)
 })
+
+export const test = () => {
+	console.log('test')
+	return 'test'
+}
