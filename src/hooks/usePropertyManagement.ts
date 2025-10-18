@@ -359,7 +359,7 @@ export const usePropertyManagement = (
     }).catch(err => {
       console.error('Error refreshing user data:', err)
     })
-  }, [fetchUsers, loadProperties])
+  }, [loadProperties]) // Removed fetchUsers dependency to prevent continuous re-renders
 
   // Save property details
   const handleSavePropertyDetails = async () => {

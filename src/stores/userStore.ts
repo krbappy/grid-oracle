@@ -50,55 +50,18 @@ export const useUserStore = create<UserStore>()((set, get) => ({
 	users: {},
 	fetchUsers: async () => {
 		try {
-			// Get all users - would need to be adapted for a real application
-			// since this is just a demo, we'll simply call the endpoint for each user we know about
-			const currentUsers = get().users;
-			const userIds = Object.keys(currentUsers);
+			// Always use the /users/all endpoint to get all users in a single call
+			// This is more efficient than calling profile API for each user
+			const usersResponse = await fetch(`${API_URL}/users/all`);
 			
-			if (userIds.length === 0) {
-				// If no users loaded yet, try to get properties
-				const propsResponse = await fetch(`${API_URL}/properties`);
-				const properties = await propsResponse.json();
-
-				if (propsResponse.ok) {
-
-					// We'll fetch all users in a single API call instead of looping
-					try {
-						const usersResponse = await fetch(`${API_URL}/users/all`);
-						
-						if (usersResponse.ok) {
-							const allUsers = await usersResponse.json();
-							
-							// Structure the data properly - allUsers should be an object with user IDs as keys
-							set({ users: allUsers });
-						} else {
-							console.error('Failed to fetch users:', usersResponse.status);
-						}
-					} catch (error) {
-						console.error('Error fetching all users:', error);
-					}
-				}
-				return;
+			if (usersResponse.ok) {
+				const allUsers = await usersResponse.json();
+				
+				// Structure the data properly - allUsers should be an object with user IDs as keys
+				set({ users: allUsers });
+			} else {
+				console.error('Failed to fetch users:', usersResponse.status);
 			}
-			
-			// Update all known users
-			const updatedUsers: Record<string, UserData> = {};
-			for (const uid of userIds) {
-				try {
-					const response = await fetchWithAuth(`${API_URL}/users/profile`);
-					
-					if (response.ok) {
-						const userData = await response.json();
-						updatedUsers[uid] = userData;
-					}
-				} catch (error) {
-					console.error(`Error fetching user ${uid}:`, error);
-					// Keep existing user data if fetch fails
-					updatedUsers[uid] = currentUsers[uid];
-				}
-			}
-			
-			set({ users: updatedUsers });
 		} catch (error) {
 			console.error('Error fetching users:', error);
 		}

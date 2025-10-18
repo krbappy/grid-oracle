@@ -24,13 +24,14 @@ export const PropertyCard = ({ property, showActions = true }: PropertyCardProps
       _hover={{ transform: 'translateY(-5px)', boxShadow: 'lg' }}
     >
       <Box h="150px" bg="gray.300" position="relative">
-        {/* Placeholder for property image */}
+        {/* Static property image */}
         <Image
-          src={`https://via.placeholder.com/300x150?text=${property.name || 'Property'}`}
+          src="https://images.unsplash.com/photo-1560518883-ce09059eeffa?w=300&h=150&fit=crop&crop=center"
           alt={property.name || 'Property'}
           objectFit="cover"
           w="100%"
           h="100%"
+          fallbackSrc="https://via.placeholder.com/300x150/4A5568/FFFFFF?text=Property+Image"
         />
         
         {property.forSale && (

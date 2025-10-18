@@ -44,7 +44,7 @@ export const Leaderboard = () => {
 			}
 		}
 		loadUsers()
-	}, [fetchUsers])
+	}, []) // Removed fetchUsers dependency to prevent continuous re-renders
 
 	useEffect(() => {
 		if (Object.keys(users).length > 0) {

@@ -147,6 +147,7 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 	const [showSuggestions, setShowSuggestions] = useState(false)
 	const selectedCells = useRef<Set<string>>(new Set())
 	const isSelectionMode = useRef(false)
+	const initialClickedCell = useRef<string | null>(null)
 	const { user } = useAuthStore()
 	const { users, updateUserProperty, deductToken, fetchUsers, transferProperty } =
 		useUserStore()
@@ -327,7 +328,7 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 		if (user) {
 			ensureUserProfile()
 		}
-	}, [user, fetchUsers, toast])
+	}, [user, toast]) // Removed fetchUsers dependency to prevent continuous re-renders
 
 	// Store current users in a ref to avoid re-renders
 	const usersRef = useRef(users)
@@ -418,9 +419,8 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 		}
 	}, [])
 
-	useEffect(() => {
-		fetchUsers()
-	}, [fetchUsers])
+	// Removed problematic useEffect that was causing continuous API calls
+	// fetchUsers() is now called only when needed (e.g., on user authentication)
 
 
 
@@ -457,6 +457,7 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 			essential: true
 		})
 	}, [map, user, usersRef])
+
 
 
 
@@ -535,6 +536,9 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 				},
 			})
 		}
+
+		// Update selected cells count for price fetching
+		setSelectedCellsCount(selectedCells.current.size)
 	}, [])
 
 	// Update selection when selectionColor changes
@@ -703,6 +707,8 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 	const handleClearSelection = useCallback(() => {
 		selectedCells.current.clear()
 		isSelectionMode.current = false
+		initialClickedCell.current = null
+		setSelectedCellsCount(0)
 		updateSelection()
 	}, [])
 
@@ -775,6 +781,9 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 			setPropertySalePrice(propertyData.salePrice || 0)
 			setIsOwnProperty(!!isOwnProperty)
 			
+			// Reset loading state when opening modal
+			setIsLoading(false)
+			
 			// Reset bid form
 			setBidAmount(0)
 			setBidMessage('')
@@ -804,6 +813,7 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 				
 				// Clear current selection
 				selectedCells.current.clear()
+				setSelectedCellsCount(0)
 				
 				// Add all property cells to selection
 				property.cells.forEach(cellKey => {
@@ -1247,7 +1257,7 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 			document.removeEventListener('visibilitychange', handleVisibilityChange)
 			window.removeEventListener('load', handlePageLoad)
 		}
-	}, [fetchUsers, map, styleLoaded, user, loadProperties])
+	}, [map, styleLoaded, user, loadProperties]) // Removed fetchUsers dependency to prevent continuous re-renders
 
 	// Improved refreshPropertyDisplay with retry
 	const refreshPropertyDisplay = useCallback(() => {
@@ -1266,7 +1276,7 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 		}).catch(err => {
 			console.error('Error refreshing user data:', err)
 		})
-	}, [fetchUsers, loadProperties])
+	}, [loadProperties]) // Removed fetchUsers dependency to prevent continuous re-renders
 
 	// Function to handle save property details
 	const handleSavePropertyDetails = async () => {
@@ -1317,6 +1327,23 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 				throw new Error('Failed to update property')
 			}
 			
+			// Update local state immediately for instant UI feedback
+			setSelectedProperty(updatedProperty)
+			
+			// Update the property in the user store immediately for instant UI updates
+			if (usersRef.current && usersRef.current[user.uid]) {
+				const userData = usersRef.current[user.uid]
+				if (userData.properties) {
+					const propertyIndex = userData.properties.findIndex(p => p.id === selectedProperty.id)
+					if (propertyIndex !== -1) {
+						userData.properties[propertyIndex] = updatedProperty
+					}
+				}
+			}
+			
+			// Reset loading state immediately after success
+			setIsLoading(false)
+			
 			toast({
 				title: 'Success',
 				description: 'Property details updated successfully',
@@ -1325,16 +1352,22 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 				isClosable: true,
 			})
 			
-			// Close modal
+			// Force immediate property display refresh
+			refreshPropertyDisplay()
+			
+			// Close modal immediately after success
 			setIsPropertyModalOpen(false)
 			
-			// Refresh properties
-			await fetchUsers()
-			
-			// Force property reload with a small delay
-			setTimeout(() => {
-				refreshPropertyDisplay()
-			}, 500)
+			// Refresh data in background
+			try {
+				await fetchUsers()
+				// Force property reload again to ensure consistency
+				setTimeout(() => {
+					refreshPropertyDisplay()
+				}, 200)
+			} catch (error) {
+				console.error('Error refreshing data:', error)
+			}
 		} catch (error) {
 			console.error('Error saving property details:', error)
 			toast({
@@ -1475,9 +1508,10 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 				// Toggle selection mode
 				isSelectionMode.current = !isSelectionMode.current
 				
-				// If turning on selection mode, select the clicked cell
+				// If turning on selection mode, select the clicked cell and store it as initial
 				if (isSelectionMode.current) {
 					selectedCells.current.add(cellKey)
+					initialClickedCell.current = cellKey
 					updateSelection()
 				}
 			}
@@ -1496,35 +1530,68 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 		)
 			return
 
-		const cellKey = getCellKey(e.lngLat.lng, e.lngLat.lat)
+		// Get the initial clicked cell to create rectangle from (this is the fixed starting point)
+		const firstSelectedCell = initialClickedCell.current
+		if (!firstSelectedCell) return
 
-		// Don't add already owned cells to selection - using an immediate check
-		// For performance reasons, we'll just check local data without API lookup during mouse move
-		let isLocallyOwned = false;
-		const currentUsers = usersRef.current;
+		// Parse the initial clicked cell coordinates (this is the fixed starting point)
+		const [firstLngIndex, firstLatIndex] = firstSelectedCell.split(',').map(Number)
+		const firstLng = firstLngIndex * GRID_SIZE
+		const firstLat = firstLatIndex * GRID_SIZE_LAT
+
+		// Get current hovered cell coordinates
+		const currentLng = Math.floor(e.lngLat.lng / GRID_SIZE) * GRID_SIZE
+		const currentLat = Math.floor(e.lngLat.lat / GRID_SIZE_LAT) * GRID_SIZE_LAT
+
+		// Calculate rectangle bounds from fixed first cell to current hover position
+		const minLng = Math.min(firstLng, currentLng)
+		const maxLng = Math.max(firstLng, currentLng)
+		const minLat = Math.min(firstLat, currentLat)
+		const maxLat = Math.max(firstLat, currentLat)
+
+		// Get all cells in the rectangle
+		const minLngIndex = Math.floor(minLng / GRID_SIZE)
+		const maxLngIndex = Math.floor(maxLng / GRID_SIZE)
+		const minLatIndex = Math.floor(minLat / GRID_SIZE_LAT)
+		const maxLatIndex = Math.floor(maxLat / GRID_SIZE_LAT)
+
+		// Create new selection with all cells in rectangle
+		const newSelection = new Set<string>()
 		
-		if (currentUsers) {
-			for (const userData of Object.values(currentUsers)) {
-				if (!userData.properties) continue;
+		// Check for owned cells and add available ones
+		const currentUsers = usersRef.current;
+		for (let lngIndex = minLngIndex; lngIndex <= maxLngIndex; lngIndex++) {
+			for (let latIndex = minLatIndex; latIndex <= maxLatIndex; latIndex++) {
+				const cellKey = `${lngIndex},${latIndex}`
 				
-				for (const property of userData.properties) {
-					if (!property.cells) continue;
-					
-					if (property.cells.includes(cellKey)) {
-						isLocallyOwned = true;
-						break;
+				// Check if cell is locally owned
+				let isLocallyOwned = false;
+				if (currentUsers) {
+					for (const userData of Object.values(currentUsers)) {
+						if (!userData.properties) continue;
+						
+						for (const property of userData.properties) {
+							if (!property.cells) continue;
+							
+							if (property.cells.includes(cellKey)) {
+								isLocallyOwned = true;
+								break;
+							}
+						}
+						
+						if (isLocallyOwned) break;
 					}
 				}
 				
-				if (isLocallyOwned) break;
+				if (!isLocallyOwned) {
+					newSelection.add(cellKey)
+				}
 			}
 		}
 		
-		if (!isLocallyOwned) {
-			// Add cell to selection on hover only if in selection mode and not already owned
-			selectedCells.current.add(cellKey)
-			updateSelection()
-		}
+		// Update selection with the new rectangle
+		selectedCells.current = newSelection
+		updateSelection()
 	}, [updateSelection])
 
 	// Initialize map
@@ -1946,6 +2013,13 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 		if (!user) return
 		
 		setIsLoading(true)
+		
+		// Add timeout to prevent stuck loading state
+		const loadingTimeout = setTimeout(() => {
+			console.warn('Purchase operation timed out, resetting loading state')
+			setIsLoading(false)
+			setIsPriceModalOpen(false)
+		}, 30000) // 30 second timeout
 		try {
 			// Use the bulk cell checking method instead of individual checks
 			const ownedCells = await checkMultipleCellsOwnership(Array.from(selectedCells.current))
@@ -2072,30 +2146,41 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 			// Clear selection after purchase
 			selectedCells.current.clear()
 			isSelectionMode.current = false
+			initialClickedCell.current = null
+			setSelectedCellsCount(0)
 			updateSelection()
-			
-			// Reload properties on the map
-			await fetchUsers()
-			
-			// Force property reload with a small delay
-			setTimeout(() => {
-				refreshPropertyDisplay()
-			}, 500)
-			
-			// Update token display
-			setTimeout(() => {
-				updateUserTokensDisplay();
-			}, 300);
-			
-			// Fly to newly purchased property after a short delay
-			setTimeout(() => {
-				flyToProperty(propertyId)
-			}, 1000)
 
-			// Close the price modal
+			// Close the price modal and reset loading state immediately
+			clearTimeout(loadingTimeout)
 			setIsPriceModalOpen(false)
+			setIsLoading(false)
+			
+			// Perform cleanup operations in background (don't block the UI)
+			try {
+				// Reload properties on the map
+				await fetchUsers()
+				
+				// Force property reload with a small delay
+				setTimeout(() => {
+					refreshPropertyDisplay()
+				}, 500)
+				
+				// Update token display
+				setTimeout(() => {
+					updateUserTokensDisplay();
+				}, 300);
+				
+				// Fly to newly purchased property after a short delay
+				setTimeout(() => {
+					flyToProperty(propertyId)
+				}, 1000)
+			} catch (cleanupError) {
+				console.error('Error during cleanup operations:', cleanupError)
+				// Don't show error to user for cleanup operations
+			}
 		} catch (error) {
 			console.error('Buy property error:', error)
+			clearTimeout(loadingTimeout)
 			toast({
 				title: 'Error',
 				description: error instanceof Error ? error.message : 'Failed to purchase property',
@@ -2103,7 +2188,6 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 				duration: 3000,
 				isClosable: true,
 			})
-		} finally {
 			setIsLoading(false)
 		}
 	}
@@ -2131,7 +2215,7 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 				isLoadingUsers.current = false
 			})
 		}
-	}, [mapInstance, styleLoaded, fetchUsers])
+	}, [mapInstance, styleLoaded]) // Removed fetchUsers dependency to prevent continuous re-renders
 
 	// Update the useEffect for loading properties when user changes
 	useEffect(() => {
@@ -2224,9 +2308,59 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 	const [basePrice, setBasePrice] = useState<number>(0)
 	const [isLoadingBasePrice, setIsLoadingBasePrice] = useState(false)
 	const [detectedAddress, setDetectedAddress] = useState<string>('')
+	const [selectedCellsCount, setSelectedCellsCount] = useState<number>(0)
 
-	// Add the updateUserTokensDisplay function
-	const updateUserTokensDisplay = async () => {
+	// Function to fetch base price from API
+	const fetchBasePrice = useCallback(async () => {
+		try {
+			setIsLoadingBasePrice(true);
+			
+			// Try to get location info first to calculate price
+			const selectedCellArray = Array.from(selectedCells.current);
+			if (selectedCellArray.length > 0) {
+				const locationInfo = await getLocationFromCells(selectedCellArray);
+				if (locationInfo) {
+					// Use the price calculation endpoint with the address
+					const priceResponse = await fetchWithAuth(`${API_URL}/price/calculate`, {
+						method: 'POST',
+						headers: {
+							'Content-Type': 'application/json',
+						},
+						body: JSON.stringify({ 
+							address: locationInfo.address || `${locationInfo.place}, ${locationInfo.region}, ${locationInfo.country}` 
+						}),
+					});
+
+					if (priceResponse.ok) {
+						const priceData = await priceResponse.json();
+						setBasePrice(priceData.basePrice);
+						setIsLoadingBasePrice(false);
+						return;
+					}
+				}
+			}
+			
+			// Fallback to default price if API fails or no location
+			console.log('Using fallback price of 12 tokens per cell');
+			setBasePrice(12); // Default price per cell
+			setIsLoadingBasePrice(false);
+		} catch (error) {
+			console.error('Error fetching base price:', error);
+			// Fallback to default price
+			setBasePrice(12); // Default price per cell
+			setIsLoadingBasePrice(false);
+		}
+	}, [getLocationFromCells])
+
+	// Fetch base price when cells are selected
+	useEffect(() => {
+		if (selectedCellsCount > 0) {
+			fetchBasePrice()
+		}
+	}, [selectedCellsCount, fetchBasePrice])
+
+	// Add the updateUserTokensDisplay function with useCallback to prevent infinite loops
+	const updateUserTokensDisplay = useCallback(async () => {
 		if (!user) return;
 		
 		try {
@@ -2247,7 +2381,7 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 		} catch (error) {
 			console.error('Error updating user tokens display:', error);
 		}
-	}
+	}, [user])
 
 	// Replace the useEffect for token updating with this more robust version
 	useEffect(() => {
@@ -2873,11 +3007,19 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 
 	// Add this new modal component before the return statement
 	const PriceConfirmationModal = () => (
-		<Modal isOpen={isPriceModalOpen} onClose={() => setIsPriceModalOpen(false)}>
+		<Modal 
+			isOpen={isPriceModalOpen} 
+			onClose={() => {
+				setIsPriceModalOpen(false)
+				setIsLoading(false) // Reset loading state when modal is closed
+			}}
+			closeOnOverlayClick={!isLoading} // Prevent closing during loading
+			closeOnEsc={!isLoading} // Prevent closing during loading
+		>
 			<ModalOverlay />
 			<ModalContent>
 				<ModalHeader>Confirm Purchase</ModalHeader>
-				<ModalCloseButton />
+				<ModalCloseButton isDisabled={isLoading} />
 				<ModalBody>
 					{isLoadingBasePrice ? (
 						<Center p={4}>
@@ -2887,15 +3029,23 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 					) : (
 						<>
 							<Text mb={4}>Base Price per Cell: {basePrice} tokens</Text>
-							<Text mb={4}>Number of Cells: {selectedCells.current.size}</Text>
+							<Text mb={4}>Number of Cells: {selectedCellsCount}</Text>
 							<Text fontWeight="bold" fontSize="xl" color="green.500">
-								Total Cost: {basePrice * selectedCells.current.size} tokens
+								Total Cost: {basePrice * selectedCellsCount} tokens
 							</Text>
 						</>
 					)}
 				</ModalBody>
 				<ModalFooter>
-					<Button variant="ghost" mr={3} onClick={() => setIsPriceModalOpen(false)}>
+					<Button 
+						variant="ghost" 
+						mr={3} 
+						onClick={() => {
+							setIsPriceModalOpen(false)
+							setIsLoading(false)
+						}}
+						isDisabled={isLoading}
+					>
 						Cancel
 					</Button>
 					<Button 
@@ -2904,7 +3054,7 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 						isLoading={isLoading}
 						isDisabled={isLoadingBasePrice}
 					>
-						Buy Now
+						{isLoading ? 'Processing...' : 'Buy Now'}
 					</Button>
 				</ModalFooter>
 			</ModalContent>
@@ -2953,10 +3103,11 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 						onClick={handleBuyProperty}
 						boxShadow="md"
 						isLoading={isLoading}
+						isDisabled={isLoadingBasePrice || selectedCellsCount === 0}
 						loadingText="Buying..."
 						mr={isAdmin ? 2 : 0}
 					>
-						Buy Property ({selectedCells.current.size * propertyPrice} tokens)
+						{isLoadingBasePrice ? 'Calculating...' : `Buy Property (${selectedCellsCount * basePrice} tokens)`}
 					</Button>
 					{isAdmin && (
 						<Button
@@ -3461,6 +3612,7 @@ export const MapComponent: FunctionComponent<MapComponentProps> = ({
 						onSuccess={() => {
 							// Clear selection after successful treasure creation
 							selectedCells.current.clear()
+							setSelectedCellsCount(0)
 							updateSelection()
 							toast({
 								title: 'Success',

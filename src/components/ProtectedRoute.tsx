@@ -44,7 +44,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
 		}
 
 		loadUserData()
-	}, [user, authLoading, users, fetchUsers])
+	}, [user, authLoading, users]) // Removed fetchUsers dependency to prevent continuous re-renders
 
 	// Show loading spinner while checking auth and user data
 	if (authLoading || isLoading) {
